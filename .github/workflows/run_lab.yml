@@ -3,19 +3,23 @@ name: Laboratorio Histórico Deriv Touch
 on:
   workflow_dispatch:
     inputs:
+      mode:
+        description: "Modo: multicontract (todos los contratos) o touch (solo Touch)"
+        required: false
+        default: "multicontract"
       days_history:
         description: "Días históricos a analizar (ej. 14 o 30)"
         required: false
-        default: "14"
+        default: "30"
       target_payout:
-        description: "Pago neto objetivo (ej. 1.60 o 2.00)"
+        description: "Pago neto objetivo (solo modo touch: 1.60 o 2.00)"
         required: false
         default: "1.60"
 
 jobs:
   run-lab:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - name: Descargar código
         uses: actions/checkout@v4
@@ -32,6 +36,11 @@ jobs:
         env:
           APPS_SCRIPT_URL: ${{ secrets.APPS_SCRIPT_URL }}
           APPS_SCRIPT_SECRET: ${{ secrets.APPS_SCRIPT_SECRET }}
-          DAYS_HISTORY: ${{ github.event.inputs.days_history || '14' }}
+          DAYS_HISTORY: ${{ github.event.inputs.days_history || '30' }}
           TARGET_PAYOUT: ${{ github.event.inputs.target_payout || '1.60' }}
-        run: python lab.py
+        run: |
+          if [ "${{ github.event.inputs.mode || 'multicontract' }}" = "multicontract" ]; then
+            python lab_multicontract.py
+          else
+            python lab.py
+          fi
