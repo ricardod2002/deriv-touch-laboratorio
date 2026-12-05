@@ -71,15 +71,21 @@ async def calibrate_barrier_contract(
     inverse_monotone=True cuando a MAYOR distancia el pago BAJA (ej. NOTOUCH o CALL con barrera negativa).
     """
     min_step = 10 ** (-pip_size)
-    base = max(recent_range * 0.25, spot * 0.0005, min_step * 5)
-    low_off = max(base * 0.08, min_step)
-    high_off = base * 4.5
+    if contract_type == "CALL":
+        base = max(recent_range * 0.10, spot * 0.0002, min_step * 3)
+        low_off = max(base * 0.10, min_step)
+        high_off = base * 1.8
+    else:
+        base = max(recent_range * 0.25, spot * 0.0005, min_step * 5)
+        low_off = max(base * 0.08, min_step)
+        high_off = base * 4.0
 
     best_pct = None
     best_ratio = None
     best_diff = float("inf")
+    consecutive_errors = 0
 
-    for _ in range(9):
+    for _ in range(8):
         mid = round((low_off + high_off) / 2.0, pip_size)
         if mid <= 0:
             mid = min_step
@@ -100,14 +106,28 @@ async def calibrate_barrier_contract(
             req_counter[0],
         )
         if "error" in resp:
-            err = resp["error"].get("message", "").lower()
+            consecutive_errors += 1
+            err_raw = resp["error"].get("message", str(resp["error"]))
+            err = err_raw.lower()
+            logger.warning("Calibración %s %s (%s%.*f): %s", symbol, contract_type, sign, pip_size, mid, err_raw)
+            if consecutive_errors >= 3:
+                # Enviar ping para reiniciar contador de errores consecutivos en Deriv
+                req_counter[0] += 1
+                await ws_request(ws, {"ping": 1}, req_counter[0])
+                break
             if any(k in err for k in ("too close", "greater", "minimum", "at least")):
                 low_off = mid * 1.3
                 if low_off >= high_off:
                     high_off = low_off * 2.5
+            elif any(k in err for k in ("too far", "less", "maximum", "exceed")):
+                high_off = mid * 0.5
             else:
-                high_off = mid * 0.7
+                req_counter[0] += 1
+                await ws_request(ws, {"ping": 1}, req_counter[0])
+                break
             continue
+
+        consecutive_errors = 0
 
         prop = resp["proposal"]
         ask = float(prop["ask_price"])
