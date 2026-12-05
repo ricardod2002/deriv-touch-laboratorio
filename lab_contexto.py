@@ -376,7 +376,7 @@ async def fetch_historical_candles(ws, symbol: str, days: int, req_counter: List
     all_candles: List[dict] = []
     end_ts = "latest"
     while len(all_candles) < needed:
-        batch = min(4500, needed - len(all_candles))
+        batch = min(2000, needed - len(all_candles))
         req_counter[0] += 1
         resp = await ws_request(
             ws,
@@ -394,12 +394,18 @@ async def fetch_historical_candles(ws, symbol: str, days: int, req_counter: List
         if not chunk:
             break
         all_candles = chunk + all_candles
-        first_epoch = int(chunk[0]["epoch"])
-        end_ts = first_epoch - 60
-        if len(chunk) < batch:
-            break
+        end_ts = int(chunk[0]["epoch"]) - 1
         await asyncio.sleep(0.15)
-    return all_candles
+
+    seen = set()
+    unique = []
+    for c in all_candles:
+        ep = int(c["epoch"])
+        if ep not in seen:
+            seen.add(ep)
+            unique.append(c)
+    unique.sort(key=lambda x: int(x["epoch"]))
+    return unique
 
 
 # ============================================================
