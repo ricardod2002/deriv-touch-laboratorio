@@ -4,15 +4,15 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Modo: multicontract (todos los contratos) o touch (solo Touch)"
+        description: "Modo: contexto (14 estrategias SMC/Liquidez/Indicadores), multicontract o touch"
         required: false
-        default: "multicontract"
+        default: "contexto"
       days_history:
         description: "Días históricos a analizar (ej. 14 o 30)"
         required: false
         default: "30"
       target_payout:
-        description: "Pago neto objetivo (solo modo touch: 1.60 o 2.00)"
+        description: "Pago neto objetivo (mínimo 1.55, ej. 1.60)"
         required: false
         default: "1.60"
 
@@ -39,7 +39,10 @@ jobs:
           DAYS_HISTORY: ${{ github.event.inputs.days_history || '30' }}
           TARGET_PAYOUT: ${{ github.event.inputs.target_payout || '1.60' }}
         run: |
-          if [ "${{ github.event.inputs.mode || 'multicontract' }}" = "multicontract" ]; then
+          MODE="${{ github.event.inputs.mode || 'contexto' }}"
+          if [ "$MODE" = "contexto" ]; then
+            python lab_contexto.py
+          elif [ "$MODE" = "multicontract" ]; then
             python lab_multicontract.py
           else
             python lab.py
