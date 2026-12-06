@@ -274,40 +274,66 @@ async def calibrate_vanilla_quotes(
     )
     pip_size = int(tick_resp.get("pip_size", 2))
 
-    # Consultar contracts_for para saber si Deriv ofrece strikes discretos en Vanillas
+    # Consultar contracts_for SIN product_type para obtener todos los contratos Vanilla y sus strikes exactos
     req_counter[0] += 1
     cf_resp = await ws_request(
         ws,
-        {"contracts_for": symbol, "currency": "USD", "product_type": "basic"},
+        {"contracts_for": symbol, "currency": "USD"},
         req_counter[0],
     )
     available_barriers = []
-    for item in cf_resp.get("contracts_for", {}).get("available", []):
+    vanilla_items = [
+        item for item in cf_resp.get("contracts_for", {}).get("available", [])
+        if "VANILLA" in str(item.get("contract_type", "")).upper()
+    ]
+    if symbol == SYMBOLS[0]:
+        if vanilla_items:
+            logger.info("Debug contracts_for Vanilla (%s): %s", symbol, json.dumps(vanilla_items[0])[:350])
+        else:
+            ctypes = sorted({str(it.get("contract_type")) for it in cf_resp.get("contracts_for", {}).get("available", [])})
+            logger.warning("Debug contracts_for (%s) sin VANILLA. Tipos disponibles: %s | err=%s", symbol, ctypes, cf_resp.get("error"))
+
+    for item in vanilla_items:
         if item.get("contract_type") == "VANILLALONGCALL":
-            if item.get("barriers"):
-                available_barriers = item.get("available_barriers", [])
-            break
+            for key in ("available_barriers", "barrier_choices"):
+                if item.get(key):
+                    available_barriers = [str(b) for b in item[key]]
+                    break
+            if available_barriers:
+                break
 
     quotes: Dict[Tuple[int, str], Tuple[float, float, float]] = {}
     consec_err = 0
+    logged_err = False
+    logged_ok = False
 
     for dur in DURATIONS_MIN:
         exp_move = atr_1m * math.sqrt(dur)
         for label, mult_move in STRIKE_PROFILES:
             target_off = round(exp_move * mult_move, pip_size)
-            barrier_candidates = [f"+{target_off:.{pip_size}f}"]
-            if label == "ATM":
-                barrier_candidates = ["+0.0", f"+{0.0:.{pip_size}f}"]
+            barrier_candidates = []
             if available_barriers:
-                # Elegir el strike permitido más cercano al objetivo
-                try:
-                    best_b = min(
-                        available_barriers,
-                        key=lambda b: abs(float(b) - target_off),
-                    )
-                    barrier_candidates.insert(0, str(best_b))
-                except Exception:
-                    pass
+                # Filtrar solo offsets positivos/cero para CALL y elegir el más cercano al objetivo
+                pos_barriers = []
+                for b in available_barriers:
+                    try:
+                        val = float(b)
+                        if val >= 0:
+                            pos_barriers.append((val, b))
+                    except Exception:
+                        pass
+                if pos_barriers:
+                    pos_barriers.sort(key=lambda x: abs(x[0] - target_off))
+                    barrier_candidates.append(pos_barriers[0][1])
+
+            if label == "ATM":
+                for cand in (f"+{0.0:.{pip_size}f}", "+0.00", "+0.0"):
+                    if cand not in barrier_candidates:
+                        barrier_candidates.append(cand)
+            else:
+                cand = f"+{target_off:.{pip_size}f}"
+                if cand not in barrier_candidates:
+                    barrier_candidates.append(cand)
 
             for b_str in barrier_candidates:
                 req_counter[0] += 1
@@ -327,6 +353,9 @@ async def calibrate_vanilla_quotes(
                     req_counter[0],
                 )
                 if "error" in resp:
+                    if not logged_err and symbol == SYMBOLS[0]:
+                        logger.warning("Debug error proposal Vanilla (%s %dm %s): %s", symbol, dur, b_str, resp["error"])
+                        logged_err = True
                     consec_err += 1
                     if consec_err >= 3:
                         req_counter[0] += 1
@@ -336,6 +365,9 @@ async def calibrate_vanilla_quotes(
 
                 consec_err = 0
                 prop = resp.get("proposal", {})
+                if not logged_ok and symbol == SYMBOLS[0]:
+                    logger.info("Debug OK proposal Vanilla (%s %dm %s): %s", symbol, dur, b_str, json.dumps(prop)[:350])
+                    logged_ok = True
                 ask = float(prop.get("ask_price", 10.0))
                 p_spot = float(prop.get("spot", spot))
                 # Extraer payout_per_point (puede venir en proposal o en contract_details)
@@ -353,7 +385,6 @@ async def calibrate_vanilla_quotes(
                 b_val = prop.get("barrier") or prop.get("contract_details", {}).get("barrier")
                 if b_val is not None:
                     b_f = float(b_val)
-                    # Si es absoluto (> spot * 0.5), calcular offset relativo
                     if abs(b_f - p_spot) < p_spot * 0.25:
                         strike_off = max(0.0, b_f - p_spot)
                     else:
