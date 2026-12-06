@@ -4,15 +4,15 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Modo: vanillas, contexto, multicontract o touch"
+        description: "Modo: liquidez, vanillas, contexto, multicontract o touch"
         required: false
-        default: "vanillas"
+        default: "liquidez"
       days_history:
         description: "Días históricos a analizar (ej. 14 o 30)"
         required: false
         default: "30"
       target_payout:
-        description: "Pago neto objetivo (solo modo touch/contexto: ej. 1.60)"
+        description: "Pago neto objetivo (ej. 1.60 o 2.00)"
         required: false
         default: "1.60"
 
@@ -39,8 +39,10 @@ jobs:
           DAYS_HISTORY: ${{ github.event.inputs.days_history || '30' }}
           TARGET_PAYOUT: ${{ github.event.inputs.target_payout || '1.60' }}
         run: |
-          MODE="${{ github.event.inputs.mode || 'vanillas' }}"
-          if [ "$MODE" = "vanillas" ]; then
+          MODE="${{ github.event.inputs.mode || 'liquidez' }}"
+          if [ "$MODE" = "liquidez" ]; then
+            python -u lab_liquidez.py
+          elif [ "$MODE" = "vanillas" ]; then
             python -u lab_vanillas.py
           elif [ "$MODE" = "contexto" ]; then
             python -u lab_contexto.py
@@ -48,4 +50,4 @@ jobs:
             python -u lab_multicontract.py
           else
             python -u lab.py
-          fi  
+          fi
