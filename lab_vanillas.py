@@ -244,28 +244,9 @@ async def calibrate_vanilla_quotes(
 ) -> Dict[Tuple[int, str], Tuple[float, float, float]]:
     """
     Calibra VANILLALONGCALL real en vivo para cada (duration_min, strike_label).
+    Usa barrier ATM (+0.000...) para obtener `barrier_choices` exactos de Deriv y `display_number_of_contracts`.
     Devuelve dict[(dur_min, strike_label)] = (strike_offset_pct, mult_per_frac, payout_per_point).
     """
-    req_counter[0] += 1
-    hist = await ws_request(
-        ws,
-        {
-            "ticks_history": symbol,
-            "adjust_start_time": 1,
-            "count": 30,
-            "end": "latest",
-            "granularity": 60,
-            "style": "candles",
-        },
-        req_counter[0],
-    )
-    candles = hist.get("candles", [])
-    if not candles:
-        return {}
-    spot = float(candles[-1]["close"])
-    ranges = [float(c["high"]) - float(c["low"]) for c in candles[-14:]]
-    atr_1m = max(sum(ranges) / len(ranges), spot * 0.0001)
-
     req_counter[0] += 1
     tick_resp = await ws_request(
         ws,
@@ -273,69 +254,55 @@ async def calibrate_vanilla_quotes(
         req_counter[0],
     )
     pip_size = int(tick_resp.get("pip_size", 2))
-
-    # Consultar contracts_for SIN product_type para obtener todos los contratos Vanilla y sus strikes exactos
-    req_counter[0] += 1
-    cf_resp = await ws_request(
-        ws,
-        {"contracts_for": symbol, "currency": "USD"},
-        req_counter[0],
-    )
-    available_barriers = []
-    vanilla_items = [
-        item for item in cf_resp.get("contracts_for", {}).get("available", [])
-        if "VANILLA" in str(item.get("contract_type", "")).upper()
-    ]
-    if symbol == SYMBOLS[0]:
-        if vanilla_items:
-            logger.info("Debug contracts_for Vanilla (%s): %s", symbol, json.dumps(vanilla_items[0])[:350])
-        else:
-            ctypes = sorted({str(it.get("contract_type")) for it in cf_resp.get("contracts_for", {}).get("available", [])})
-            logger.warning("Debug contracts_for (%s) sin VANILLA. Tipos disponibles: %s | err=%s", symbol, ctypes, cf_resp.get("error"))
-
-    for item in vanilla_items:
-        if item.get("contract_type") == "VANILLALONGCALL":
-            for key in ("available_barriers", "barrier_choices"):
-                if item.get(key):
-                    available_barriers = [str(b) for b in item[key]]
-                    break
-            if available_barriers:
-                break
+    prices = tick_resp.get("history", {}).get("prices", [])
+    spot_fallback = float(prices[-1]) if prices else 0.0
 
     quotes: Dict[Tuple[int, str], Tuple[float, float, float]] = {}
-    consec_err = 0
-    logged_err = False
-    logged_ok = False
+
+    def _parse_vanilla_proposal(prop: dict, b_str: str) -> Optional[Tuple[float, float, float]]:
+        ask = float(prop.get("ask_price", 10.0))
+        p_spot = float(prop.get("spot", spot_fallback))
+        ppp_raw = (
+            prop.get("display_number_of_contracts")
+            or prop.get("number_of_contracts")
+            or prop.get("payout_per_point")
+            or prop.get("contract_details", {}).get("payout_per_point")
+        )
+        if not ppp_raw or ask <= 0 or p_spot <= 0:
+            return None
+        ppp_val = float(ppp_raw)
+        if ppp_val <= 0:
+            return None
+        strike_off = max(0.0, float(b_str))
+        strike_pct = strike_off / p_spot
+        mult_per_frac = (ppp_val * p_spot) / ask
+        return (strike_pct, mult_per_frac, ppp_val)
+
+    atm_barrier = f"+{0.0:.{pip_size}f}"
 
     for dur in DURATIONS_MIN:
-        exp_move = atr_1m * math.sqrt(dur)
-        for label, mult_move in STRIKE_PROFILES:
-            target_off = round(exp_move * mult_move, pip_size)
-            barrier_candidates = []
-            if available_barriers:
-                # Filtrar solo offsets positivos/cero para CALL y elegir el más cercano al objetivo
-                pos_barriers = []
-                for b in available_barriers:
-                    try:
-                        val = float(b)
-                        if val >= 0:
-                            pos_barriers.append((val, b))
-                    except Exception:
-                        pass
-                if pos_barriers:
-                    pos_barriers.sort(key=lambda x: abs(x[0] - target_off))
-                    barrier_candidates.append(pos_barriers[0][1])
-
-            if label == "ATM":
-                for cand in (f"+{0.0:.{pip_size}f}", "+0.00", "+0.0"):
-                    if cand not in barrier_candidates:
-                        barrier_candidates.append(cand)
-            else:
-                cand = f"+{target_off:.{pip_size}f}"
-                if cand not in barrier_candidates:
-                    barrier_candidates.append(cand)
-
-            for b_str in barrier_candidates:
+        # 1. Pedir propuesta ATM -> nos da ATM + la lista exacta `barrier_choices` de Deriv para esta duración
+        req_counter[0] += 1
+        resp = await ws_request(
+            ws,
+            {
+                "proposal": 1,
+                "amount": 10.0,
+                "basis": "stake",
+                "contract_type": "VANILLALONGCALL",
+                "currency": "USD",
+                "duration": dur,
+                "duration_unit": "m",
+                "underlying_symbol": symbol,
+                "barrier": atm_barrier,
+            },
+            req_counter[0],
+        )
+        if "error" in resp:
+            # Si Deriv devolvió barrier_choices dentro del error, usar el más cercano a 0
+            err_choices = resp["error"].get("details", {}).get("barrier_choices", [])
+            if err_choices:
+                atm_b = min(err_choices, key=lambda b: abs(float(b)))
                 req_counter[0] += 1
                 resp = await ws_request(
                     ws,
@@ -348,54 +315,52 @@ async def calibrate_vanilla_quotes(
                         "duration": dur,
                         "duration_unit": "m",
                         "underlying_symbol": symbol,
-                        "barrier": b_str,
+                        "barrier": atm_b,
                     },
                     req_counter[0],
                 )
-                if "error" in resp:
-                    if not logged_err and symbol == SYMBOLS[0]:
-                        logger.warning("Debug error proposal Vanilla (%s %dm %s): %s", symbol, dur, b_str, resp["error"])
-                        logged_err = True
-                    consec_err += 1
-                    if consec_err >= 3:
-                        req_counter[0] += 1
-                        await ws_request(ws, {"ping": 1}, req_counter[0])
-                        consec_err = 0
-                    continue
+            if "error" in resp:
+                continue
 
-                consec_err = 0
-                prop = resp.get("proposal", {})
-                if not logged_ok and symbol == SYMBOLS[0]:
-                    logger.info("Debug OK proposal Vanilla (%s %dm %s): %s", symbol, dur, b_str, json.dumps(prop)[:350])
-                    logged_ok = True
-                ask = float(prop.get("ask_price", 10.0))
-                p_spot = float(prop.get("spot", spot))
-                # Extraer payout_per_point (puede venir en proposal o en contract_details)
-                ppp = prop.get("number_of_contracts")
-                if ppp is None:
-                    ppp = prop.get("payout_per_point")
-                if ppp is None:
-                    details = prop.get("contract_details", {})
-                    ppp = details.get("payout_per_point") or details.get("number_of_contracts")
-                if ppp is None or float(ppp) <= 0 or ask <= 0 or p_spot <= 0:
-                    continue
+        prop = resp.get("proposal", {})
+        choices = [str(b) for b in prop.get("barrier_choices", [])]
+        parsed_atm = _parse_vanilla_proposal(prop, atm_barrier)
+        if parsed_atm:
+            quotes[(dur, "ATM")] = parsed_atm
 
-                ppp_val = float(ppp)
-                # Determinar strike exacto devuelto por Deriv
-                b_val = prop.get("barrier") or prop.get("contract_details", {}).get("barrier")
-                if b_val is not None:
-                    b_f = float(b_val)
-                    if abs(b_f - p_spot) < p_spot * 0.25:
-                        strike_off = max(0.0, b_f - p_spot)
-                    else:
-                        strike_off = max(0.0, b_f)
-                else:
-                    strike_off = max(0.0, float(b_str))
+        # 2. Extraer los strikes OTM positivos exactos de `barrier_choices` (ej. +1.040 y +1.970)
+        pos_choices = sorted(
+            [(float(b), b) for b in choices if float(b) > 0],
+            key=lambda x: x[0],
+        )
+        otm_targets = []
+        if len(pos_choices) >= 1:
+            otm_targets.append(("OTM_Mod", pos_choices[0][1]))
+        if len(pos_choices) >= 2:
+            otm_targets.append(("OTM_Agres", pos_choices[-1][1]))
 
-                strike_pct = strike_off / p_spot
-                mult_per_frac = (ppp_val * p_spot) / ask
-                quotes[(dur, label)] = (strike_pct, mult_per_frac, ppp_val)
-                break
+        for label, b_str in otm_targets:
+            req_counter[0] += 1
+            r2 = await ws_request(
+                ws,
+                {
+                    "proposal": 1,
+                    "amount": 10.0,
+                    "basis": "stake",
+                    "contract_type": "VANILLALONGCALL",
+                    "currency": "USD",
+                    "duration": dur,
+                    "duration_unit": "m",
+                    "underlying_symbol": symbol,
+                    "barrier": b_str,
+                },
+                req_counter[0],
+            )
+            if "error" in r2:
+                continue
+            parsed = _parse_vanilla_proposal(r2.get("proposal", {}), b_str)
+            if parsed:
+                quotes[(dur, label)] = parsed
 
     return quotes
 
