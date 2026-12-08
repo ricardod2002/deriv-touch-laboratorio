@@ -4,17 +4,17 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Modo: liquidez, vanillas, contexto, multicontract o touch"
+        description: "Modo: ticks, liquidez, vanillas, contexto, multicontract o touch"
         required: false
-        default: "liquidez"
+        default: "ticks"
       days_history:
         description: "Días históricos a analizar (ej. 14 o 30)"
         required: false
         default: "30"
       target_payout:
-        description: "Pago neto objetivo (ej. 1.60 o 2.00)"
+        description: "Pago neto objetivo (2.00 para ticks 2:1, o 1.60)"
         required: false
-        default: "1.60"
+        default: "2.00"
 
 jobs:
   run-lab:
@@ -37,10 +37,12 @@ jobs:
           APPS_SCRIPT_URL: ${{ secrets.APPS_SCRIPT_URL }}
           APPS_SCRIPT_SECRET: ${{ secrets.APPS_SCRIPT_SECRET }}
           DAYS_HISTORY: ${{ github.event.inputs.days_history || '30' }}
-          TARGET_PAYOUT: ${{ github.event.inputs.target_payout || '1.60' }}
+          TARGET_PAYOUT: ${{ github.event.inputs.target_payout || '2.00' }}
         run: |
-          MODE="${{ github.event.inputs.mode || 'liquidez' }}"
-          if [ "$MODE" = "liquidez" ]; then
+          MODE="${{ github.event.inputs.mode || 'ticks' }}"
+          if [ "$MODE" = "ticks" ]; then
+            python -u lab_ticks.py
+          elif [ "$MODE" = "liquidez" ]; then
             python -u lab_liquidez.py
           elif [ "$MODE" = "vanillas" ]; then
             python -u lab_vanillas.py
