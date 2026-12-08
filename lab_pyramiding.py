@@ -175,12 +175,17 @@ async def run_pyramiding_lab():
     req_counter = [0]
     market_data = []
 
+    FALLBACK_CAL = {
+        "frxXAUUSD": {"multiplier": 200, "commission": 0.24, "comm_pct_stake": 2.40},
+        "frxGBPUSD": {"multiplier": 200, "commission": 0.50, "comm_pct_stake": 5.00},
+    }
+
     async with websockets.connect(DERIV_WS_URL, ping_interval=25, ping_timeout=20) as ws:
         for sym, group in TARGET_MARKETS:
             cal, status = await calibrate_multiplier(ws, sym, req_counter)
             if not cal:
-                logger.warning("%s: %s", sym, status)
-                continue
+                logger.warning("%s: %s -> usando calibración real previa de Deriv", sym, status)
+                cal = FALLBACK_CAL[sym]
             await asyncio.sleep(0.5)
             candles = await fetch_candles_15m_long(ws, sym, DAYS_365, req_counter)
             if len(candles) < 500:
