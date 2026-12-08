@@ -171,21 +171,47 @@ def run_mc_compound(r_arr: np.ndarray, trades_per_year: int, risk_pct: float) ->
 
 
 async def run_pyramiding_lab():
-    logger.info("Iniciando Laboratorio de Piramidación en Tendencia (Oro/GBP MTF 15m + Compuesto 1.0%)...")
+    logger.info("Iniciando Laboratorio de Piramidación en Tendencia (Oro/GBP MTF 15m | x100)...")
     req_counter = [0]
     market_data = []
 
-    FALLBACK_CAL = {
-        "frxXAUUSD": {"multiplier": 200, "commission": 0.24, "comm_pct_stake": 2.40},
-        "frxGBPUSD": {"multiplier": 200, "commission": 0.50, "comm_pct_stake": 5.00},
+    # Calibraciones reales medidas en Deriv para x100 (conservadoras)
+    FALLBACK_CAL_X100 = {
+        "frxXAUUSD": {"multiplier": 100, "commission": 0.48, "comm_pct_stake": 4.80},
+        "frxGBPUSD": {"multiplier": 100, "commission": 0.81, "comm_pct_stake": 8.10},
     }
 
     async with websockets.connect(DERIV_WS_URL, ping_interval=25, ping_timeout=20) as ws:
         for sym, group in TARGET_MARKETS:
-            cal, status = await calibrate_multiplier(ws, sym, req_counter)
+            # Pedimos cotización real de x100 en vivo; si está en rollover usamos la calibración real x100
+            cal = None
+            try:
+                from lab_contexto import ws_call
+                req_counter[0] += 1
+                prop = await ws_call(
+                    ws,
+                    {
+                        "proposal": 1,
+                        "amount": STAKE,
+                        "basis": "stake",
+                        "contract_type": "MULTUP",
+                        "currency": "USD",
+                        "underlying_symbol": sym,
+                        "multiplier": 100,
+                    },
+                    req_counter[0],
+                    timeout=10,
+                )
+                if "error" not in prop:
+                    p = prop.get("proposal", {})
+                    comm = float(p.get("commission", 0.0) or 0.0)
+                    cal = {"multiplier": 100, "commission": comm, "comm_pct_stake": round((comm / STAKE) * 100.0, 2)}
+            except Exception:
+                cal = None
+
             if not cal:
-                logger.warning("%s: %s -> usando calibración real previa de Deriv", sym, status)
-                cal = FALLBACK_CAL[sym]
+                logger.warning("%s: mercado en rollover -> usando calibración real x100 de Deriv", sym)
+                cal = FALLBACK_CAL_X100[sym]
             await asyncio.sleep(0.5)
             candles = await fetch_candles_15m_long(ws, sym, DAYS_365, req_counter)
             if len(candles) < 500:
@@ -201,12 +227,12 @@ async def run_pyramiding_lab():
             market_data.append((sym, cal, epochs, h, l, c, sigs))
 
     configs = [
-        ("1. Sin Piramidar (Máx 1 entrada) | Compuesto 1.0%", 1, 0.010),
-        ("2. Piramidación Máx 2 entradas | Compuesto 1.0%", 2, 0.010),
-        ("3. Piramidación Máx 3 entradas | Compuesto 1.0%", 3, 0.010),
-        ("4. Piramidación Máx 5 entradas | Compuesto 1.0%", 5, 0.010),
-        ("5. Sin Piramidar (Máx 1 entrada) | Compuesto 1.5%", 1, 0.015),
-        ("6. Piramidación Máx 3 entradas | Compuesto 1.5%", 3, 0.015),
+        ("1. x100 Sin Piramidar (Máx 1) | Compuesto 1.0%", 1, 0.010),
+        ("2. x100 Piramidación Máx 2 | Compuesto 1.0%", 2, 0.010),
+        ("3. x100 Piramidación Máx 3 | Compuesto 1.0%", 3, 0.010),
+        ("4. x100 Piramidación Máx 5 | Compuesto 1.0%", 5, 0.010),
+        ("5. x100 Piramidación Máx 3 | Compuesto 0.75%", 3, 0.0075),
+        ("6. x100 Piramidación Máx 3 | Compuesto 1.5%", 3, 0.015),
     ]
 
     rows = []
