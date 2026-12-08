@@ -122,7 +122,7 @@ async def calibrate_multiplier(
         if spot <= 0:
             continue
 
-        best = {
+        cand = {
             "symbol": symbol,
             "multiplier": m,
             "commission": comm,
@@ -130,7 +130,11 @@ async def calibrate_multiplier(
             "spot": spot,
             "range_str": f"{mult_ranges[0]}x..{mult_ranges[-1]}x",
         }
+        # Nunca sobrescribir un multiplicador sano con uno de comisión más alta
+        if best is None or comm < best["commission"]:
+            best = cand
         if comm <= STAKE * 0.05:
+            best = cand
             break
 
     if not best:

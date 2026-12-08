@@ -167,6 +167,7 @@ async def run_risk_system_lab():
     logger.info("Iniciando Laboratorio Cuantitativo de Gestión de Riesgo (Oro/GBP MTF 15m + Trailing Holgado)...")
     req_counter = [0]
     all_trades: List[Tuple[int, str, float]] = []
+    cal_summary: List[str] = []
 
     async with websockets.connect(DERIV_WS_URL, ping_interval=25, ping_timeout=20) as ws:
         for sym, group in TARGET_MARKETS:
@@ -174,6 +175,7 @@ async def run_risk_system_lab():
             if not cal:
                 logger.warning("%s: %s", sym, status)
                 continue
+            cal_summary.append(f"{sym}: x{cal['multiplier']} ({cal['comm_pct_stake']:.2f}%)")
             await asyncio.sleep(0.5)
             candles = await fetch_candles_15m_long(ws, sym, DAYS_365, req_counter)
             if len(candles) < 500:
@@ -264,7 +266,7 @@ async def run_risk_system_lab():
     cnt_p60 = int(np.sum(r_arr >= 5.0))
 
     diag_rows = [
-        ["Mercados incluidos", "frxXAUUSD (x200) + frxGBPUSD (x200)"],
+        ["Mercados y Multiplicador real usado", " | ".join(cal_summary)],
         ["Días históricos reales descargados", round(span_days, 1)],
         ["Trades reales totales (Trailing Holgado)", len(r_arr)],
         ["Ritmo anual estimado (trades/año)", trades_per_year],
