@@ -12,11 +12,12 @@ from lab_contexto import (
     DERIV_WS_URL,
     SYMBOLS,
     DAYS_HISTORY,
-    CCS_TZ,
     atr_series,
     adx_series,
     ema,
     macd_series,
+    rolling_max_prev,
+    rolling_min_prev,
     build_htf_trend_5m,
     s7_mtf_macd_adx,
     calibrate_live_barrier_pct,
@@ -275,48 +276,56 @@ async def run_trailing_mc():
     logger.info(
         f"Iniciando Análisis Monte Carlo de Trailing Stop (MTF 1.60:1, {DAYS_HISTORY}d reales + {MC_MONTHS} meses MC)..."
     )
+    req_counter = [0]
     raw_events: List[Tuple[int, str, bool, float]] = []
 
-    async with websockets.connect(DERIV_WS_URL, ping_interval=20, ping_timeout=20) as ws:
+    async with websockets.connect(DERIV_WS_URL, ping_interval=25, ping_timeout=20) as ws:
         for sym in SYMBOLS:
-            cal = await calibrate_live_barrier_pct(ws, sym, target_payout=1.60)
+            cal_16 = await calibrate_live_barrier_pct(ws, sym, 1.60, req_counter)
             await asyncio.sleep(0.35)
-            candles = await fetch_historical_candles(ws, sym, DAYS_HISTORY)
-            if not cal or len(candles) < 500:
-                logger.warning(f"  {sym}: omitido por falta de datos")
+            if not cal_16:
+                logger.warning(f"  {sym}: sin calibración 1.60:1, omitido")
                 continue
 
-            b_pct = cal["barrier_pct"]
-            r_net = cal["net_ratio"]
+            bp16, r16 = cal_16
+            candles = await fetch_historical_candles(ws, sym, DAYS_HISTORY, req_counter)
+            if len(candles) < 500:
+                logger.warning(f"  {sym}: pocas velas ({len(candles)}), omitido")
+                continue
 
-            epochs = np.array([c["epoch"] for c in candles], dtype=np.int64)
-            o = np.array([c["open"] for c in candles], dtype=np.float64)
-            h = np.array([c["high"] for c in candles], dtype=np.float64)
-            l = np.array([c["low"] for c in candles], dtype=np.float64)
-            c = np.array([c["close"] for c in candles], dtype=np.float64)
+            logger.info("%s | %d velas | 1.60=%.4f%% (%.2fx)", sym, len(candles), bp16 * 100, r16)
 
-            n = len(c)
-            f_high = np.maximum(np.roll(h, -1), np.roll(h, -2))
-            f_low = np.minimum(np.roll(l, -1), np.roll(l, -2))
-            f_high[-2:] = np.nan
-            f_low[-2:] = np.nan
+            epochs = np.array([int(c["epoch"]) for c in candles], dtype=np.int64)
+            o = np.array([float(c["open"]) for c in candles], dtype=float)
+            h = np.array([float(c["high"]) for c in candles], dtype=float)
+            l = np.array([float(c["low"]) for c in candles], dtype=float)
+            c = np.array([float(c["close"]) for c in candles], dtype=float)
 
-            e9 = ema(c, 9)
-            e21 = ema(c, 21)
-            adx14 = adx_series(h, l, c, 14)
-            _, _, hist = macd_series(c)
-            htf_5m = build_htf_trend_5m(epochs, c)
+            m_line, m_sig, m_hist = macd_series(c)
+            ind = {
+                "atr14": atr_series(h, l, c, 14),
+                "adx14": adx_series(h, l, c, 14),
+                "ema20": ema(c, 20),
+                "macd_line": m_line,
+                "macd_sig": m_sig,
+                "macd_hist": m_hist,
+                "hh15": rolling_max_prev(h, 15),
+                "ll15": rolling_min_prev(l, 15),
+                "trend5m": build_htf_trend_5m(epochs, c),
+            }
 
-            sig = s7_mtf_macd_adx(c, e9, e21, hist, adx14, htf_5m)
-
-            valid = (sig != 0) & (np.arange(n) >= 210) & (np.arange(n) < n - 2)
-            idxs = np.where(valid)[0]
-            for idx in idxs:
-                d = int(sig[idx])
+            mtf_sigs = s7_mtf_macd_adx(o, h, l, c, ind)
+            for idx, d in mtf_sigs:
+                if idx + 2 >= len(c):
+                    continue
                 entry = c[idx]
-                dist = entry * b_pct
-                won = bool(f_high[idx] >= entry + dist) if d == 1 else bool(f_low[idx] <= entry - dist)
-                raw_events.append((int(epochs[idx]), sym, won, r_net))
+                ep = int(epochs[idx])
+                won = (
+                    (h[idx + 1] >= entry * (1 + bp16) or h[idx + 2] >= entry * (1 + bp16))
+                    if d == "UP"
+                    else (l[idx + 1] <= entry * (1 - bp16) or l[idx + 2] <= entry * (1 - bp16))
+                )
+                raw_events.append((ep, sym, bool(won), r16))
 
     stream = build_global_trade_stream(raw_events)
     avg_r = float(np.mean([e[3] for e in stream]))
