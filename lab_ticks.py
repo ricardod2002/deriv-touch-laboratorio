@@ -575,10 +575,13 @@ async def calibrate_onetouch_duration(
             err_msg = str(resp["error"].get("message", ""))
             last_err = err_msg
             low_msg = err_msg.lower()
+            # Resetear contador de errores consecutivos de Deriv (evita 1008)
+            req_counter[0] += 1
+            await ws_request(ws, {"ping": 1}, req_counter[0])
             if debug_log and attempt == 0:
                 logger.info("Debug proposal %s (%d%s %s): %s", symbol, duration, duration_unit, barrier_str, err_msg)
             # Si Deriv rechaza la duración/unidad (no existe ONETOUCH en ticks), salir de inmediato
-            if any(k in low_msg for k in ("duration", "not offered", "not available", "invalid", "minimum")):
+            if any(k in low_msg for k in ("duration", "not offered", "not available", "invalid", "minimum", "tick", "trading is not")):
                 if "barrier" not in low_msg and "close" not in low_msg and "far" not in low_msg:
                     return None, err_msg
             if any(k in low_msg for k in ("close", "small", "greater", "higher")):
@@ -704,19 +707,27 @@ async def run_lab_ticks():
                     accepted_durs.append((f"{d_t} ticks", d_t, bpct, ratio))
                     cal_rows.append([sym, f"{d_t} ticks", len(prices), round(bpct * 100, 4), round(ratio, 2), "OK"])
                 else:
-                    cal_rows.append([sym, f"{d_t} ticks", len(prices), "-", "-", f"Rechazado: {status[:60]}"])
+                    cal_rows.append([sym, f"{d_t} ticks", len(prices), "-", "-", f"Rechazado: {status[:70]}"])
+                    # Si Deriv rechaza ticks por completo, no insistir con más duraciones en ticks
+                    low_st = status.lower()
+                    if any(k in low_st for k in ("tick", "duration", "not offered", "not available", "minimum")):
+                        break
 
-            # Si Deriv no permite ONETOUCH en ticks para este índice, probar automáticamente 1m (mínimo real)
+            # Si Deriv no permite ONETOUCH en ticks para este índice, probar automáticamente 1m y 2m (mínimo real)
             if not accepted_durs:
-                cal_1m, status_1m = await calibrate_onetouch_duration(
-                    ws, sym, 1, "m", spot, pip_size, tick_std, TARGET_PAYOUT, req_counter, debug_log=(sym_idx == 0)
-                )
-                if cal_1m:
-                    bpct, ratio = cal_1m
-                    accepted_durs.append(("1m (mín Deriv)", ticks_per_min, bpct, ratio))
-                    cal_rows.append([sym, f"1m (~{ticks_per_min}t)", len(prices), round(bpct * 100, 4), round(ratio, 2), "Fallback 1m OK"])
-                else:
-                    cal_rows.append([sym, "1m", len(prices), "-", "-", f"Rechazado: {status_1m[:60]}"])
+                for mins in (1, 2):
+                    cal_m, status_m = await calibrate_onetouch_duration(
+                        ws, sym, mins, "m", spot, pip_size, tick_std, TARGET_PAYOUT, req_counter, debug_log=(sym_idx == 0)
+                    )
+                    if cal_m:
+                        bpct, ratio = cal_m
+                        dur_t = ticks_per_min * mins
+                        accepted_durs.append((f"{mins}m (mín Deriv)", dur_t, bpct, ratio))
+                        cal_rows.append([sym, f"{mins}m (~{dur_t}t)", len(prices), round(bpct * 100, 4), round(ratio, 2), f"Fallback {mins}m OK"])
+                        break
+                    else:
+                        cal_rows.append([sym, f"{mins}m", len(prices), "-", "-", f"Rechazado: {status_m[:70]}"])
+                if not accepted_durs:
                     continue
 
             logger.info("%s | %d ticks | Duraciones activas: %s", sym, len(prices), [x[0] for x in accepted_durs])
