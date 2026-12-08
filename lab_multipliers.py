@@ -108,7 +108,7 @@ async def calibrate_multiplier(
                 "contract_type": "MULTUP",
                 "currency": "USD",
                 "multiplier": m,
-                "symbol": symbol,
+                "underlying_symbol": symbol,
             },
             req_counter,
         )
