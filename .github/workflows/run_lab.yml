@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Modo: mult_opt, mult_365, multipliers, trailing, sim_mtf, ticks, liquidez, vanillas, contexto, multicontract o touch"
+        description: "Modo: risk_system, mult_opt, mult_365, multipliers, trailing, sim_mtf, ticks, liquidez, vanillas, contexto, multicontract o touch"
         required: false
-        default: "mult_opt"
+        default: "risk_system"
       days_history:
         description: "Días históricos a analizar (ej. 14 o 30)"
         required: false
@@ -39,8 +39,10 @@ jobs:
           DAYS_HISTORY: ${{ github.event.inputs.days_history || '30' }}
           TARGET_PAYOUT: ${{ github.event.inputs.target_payout || '2.00' }}
         run: |
-          MODE="${{ github.event.inputs.mode || 'mult_opt' }}"
-          if [ "$MODE" = "mult_opt" ]; then
+          MODE="${{ github.event.inputs.mode || 'risk_system' }}"
+          if [ "$MODE" = "risk_system" ]; then
+            python -u lab_risk_system.py
+          elif [ "$MODE" = "mult_opt" ]; then
             python -u lab_mult_opt.py
           elif [ "$MODE" = "mult_365" ]; then
             python -u lab_mult_365.py
