@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Modo: sim_mtf, ticks, liquidez, vanillas, contexto, multicontract o touch"
+        description: "Modo: trailing, sim_mtf, ticks, liquidez, vanillas, contexto, multicontract o touch"
         required: false
-        default: "sim_mtf"
+        default: "trailing"
       days_history:
         description: "Días históricos a analizar (ej. 14 o 30)"
         required: false
@@ -39,8 +39,10 @@ jobs:
           DAYS_HISTORY: ${{ github.event.inputs.days_history || '30' }}
           TARGET_PAYOUT: ${{ github.event.inputs.target_payout || '2.00' }}
         run: |
-          MODE="${{ github.event.inputs.mode || 'sim_mtf' }}"
-          if [ "$MODE" = "sim_mtf" ]; then
+          MODE="${{ github.event.inputs.mode || 'trailing' }}"
+          if [ "$MODE" = "trailing" ]; then
+            python -u lab_trailing.py
+          elif [ "$MODE" = "sim_mtf" ]; then
             python -u lab_sim_mtf.py
           elif [ "$MODE" = "ticks" ]; then
             python -u lab_ticks.py
