@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Modo: multipliers, trailing, sim_mtf, ticks, liquidez, vanillas, contexto, multicontract o touch"
+        description: "Modo: mult_365, multipliers, trailing, sim_mtf, ticks, liquidez, vanillas, contexto, multicontract o touch"
         required: false
-        default: "multipliers"
+        default: "mult_365"
       days_history:
         description: "Días históricos a analizar (ej. 14 o 30)"
         required: false
@@ -39,8 +39,10 @@ jobs:
           DAYS_HISTORY: ${{ github.event.inputs.days_history || '30' }}
           TARGET_PAYOUT: ${{ github.event.inputs.target_payout || '2.00' }}
         run: |
-          MODE="${{ github.event.inputs.mode || 'multipliers' }}"
-          if [ "$MODE" = "multipliers" ]; then
+          MODE="${{ github.event.inputs.mode || 'mult_365' }}"
+          if [ "$MODE" = "mult_365" ]; then
+            python -u lab_mult_365.py
+          elif [ "$MODE" = "multipliers" ]; then
             python -u lab_multipliers.py
           elif [ "$MODE" = "trailing" ]; then
             python -u lab_trailing.py
