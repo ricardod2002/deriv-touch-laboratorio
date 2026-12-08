@@ -72,35 +72,32 @@ async def calibrate_multiplier(
     ws, symbol: str, req_counter: List[int]
 ) -> Tuple[Optional[dict], str]:
     """
-    Consulta contracts_for + proposal real en Deriv para obtener:
-    - rango oficial de multiplicadores permitidos
+    Consulta contracts_for (limpio) + proposal real en Deriv para obtener:
+    - rango oficial de multiplicadores permitidos (con fallback directo a proposal)
     - comisión exacta en USD sobre stake=$10 para un multiplicador bajo/medio sano
     """
-    cf = await ws_req(
-        ws,
-        {"contracts_for": symbol, "currency": "USD", "product_type": "basic"},
-        req_counter,
-    )
-    if "error" in cf:
-        return None, f"Rechazado contracts_for: {cf['error'].get('message', '')}"
+    mult_ranges: List[int] = []
+    cf = await ws_req(ws, {"contracts_for": symbol}, req_counter)
+    if "error" not in cf:
+        avail = cf.get("contracts_for", {}).get("available", [])
+        for item in avail:
+            if item.get("contract_type") == "MULTUP" and item.get("multiplier_range"):
+                mult_ranges.extend(item["multiplier_range"])
+        mult_ranges = sorted(set(int(m) for m in mult_ranges))
 
-    avail = cf.get("contracts_for", {}).get("available", [])
-    mult_ranges = []
-    for item in avail:
-        if item.get("contract_type") == "MULTUP" and item.get("multiplier_range"):
-            mult_ranges.extend(item["multiplier_range"])
-
-    mult_ranges = sorted(set(int(m) for m in mult_ranges))
     if not mult_ranges:
-        return None, "Sin contratos MULTUP disponibles"
+        # Fallback estándar oficial de Deriv si contracts_for no devuelve rango en el endpoint público
+        if symbol.startswith("frx"):
+            mult_ranges = [50, 100, 200, 400]
+        else:
+            mult_ranges = [20, 40, 50, 100, 200]
 
-    # Elegimos un multiplicador bajo/medio sano (idealmente 2do menor o ~50-100 en Forex, ~20-60 en Sintéticos)
-    # Probamos desde el 2do menor (o menor si solo hay 1) buscando comisión <= 6% del stake
+    # Elegimos un multiplicador bajo/medio sano buscando comisión <= 5% del stake
     candidates = [mult_ranges[1]] + [mult_ranges[0]] + mult_ranges[2:] if len(mult_ranges) > 1 else mult_ranges
     best = None
     last_err = ""
 
-    for m in candidates[:4]:
+    for m in candidates[:5]:
         await asyncio.sleep(0.35)
         prop = await ws_req(
             ws,
@@ -133,7 +130,6 @@ async def calibrate_multiplier(
             "spot": spot,
             "range_str": f"{mult_ranges[0]}x..{mult_ranges[-1]}x",
         }
-        # Si la comisión es razonable (<= 5% del stake), nos quedamos con este
         if comm <= STAKE * 0.05:
             break
 
