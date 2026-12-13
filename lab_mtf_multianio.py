@@ -95,8 +95,39 @@ async def fetch_candles_1m_long(symbol: str, days: int, req_counter: List[int]) 
 
             if resp is None or "error" in resp:
                 err = resp["error"].get("message") if resp and "error" in resp else "sin respuesta"
-                logger.warning("%s fin de historial o error en chunk %d: %s", symbol, chunk_i, err)
-                break
+                if "rate limit" in err.lower():
+                    logger.warning("%s rate limit en chunk %d; esperando 20s y reintentando...", symbol, chunk_i)
+                    await asyncio.sleep(20.0)
+                    # Reintentar este mismo end_ep en la siguiente iteración
+                    resp_retry = None
+                    for retry_i in range(4):
+                        try:
+                            resp_retry = await ws_send_recv(
+                                ws,
+                                {
+                                    "ticks_history": symbol,
+                                    "end": str(end_ep),
+                                    "count": 5000,
+                                    "style": "candles",
+                                    "granularity": 60,
+                                },
+                                req_counter,
+                                timeout=25.0,
+                            )
+                        except Exception:
+                            resp_retry = None
+                        if resp_retry and "error" not in resp_retry:
+                            resp = resp_retry
+                            break
+                        wait_s = 25.0 * (retry_i + 1)
+                        logger.warning("%s aún en rate limit; esperando %.0fs...", symbol, wait_s)
+                        await asyncio.sleep(wait_s)
+                    if resp is None or "error" in resp:
+                        logger.warning("%s no se recuperó del rate limit en chunk %d; usando velas descargadas.", symbol, chunk_i)
+                        break
+                else:
+                    logger.warning("%s fin de historial o error en chunk %d: %s", symbol, chunk_i, err)
+                    break
 
             candles = resp.get("candles", [])
             if not candles:
@@ -110,10 +141,10 @@ async def fetch_candles_1m_long(symbol: str, days: int, req_counter: List[int]) 
                 break
 
             end_ep = oldest - 60
-            if (chunk_i + 1) % 50 == 0:
+            if (chunk_i + 1) % 30 == 0:
                 dt_old = datetime.fromtimestamp(oldest, tz=CCS_TZ).strftime("%Y-%m-%d")
                 logger.info("  %s progreso: %d velas (hasta %s)", symbol, len(all_candles), dt_old)
-            await asyncio.sleep(0.10)
+            await asyncio.sleep(0.85)
     finally:
         try:
             await ws.close()
@@ -336,12 +367,13 @@ async def run_multianio():
         d_ini = datetime.fromtimestamp(int(epochs[0]), tz=CCS_TZ).strftime("%Y-%m-%d")
         d_fin = datetime.fromtimestamp(int(epochs[-1]), tz=CCS_TZ).strftime("%Y-%m-%d")
 
-        m_line, m_sig, _ = macd_series(closes)
+        m_line, m_sig, m_hist = macd_series(closes)
         ind = {
             "adx14": adx_series(highs, lows, closes, 14),
             "ema20": ema(closes, 20),
             "macd_line": m_line,
             "macd_sig": m_sig,
+            "macd_hist": m_hist,
             "trend5m": build_htf_trend_5m(epochs, closes),
         }
 
