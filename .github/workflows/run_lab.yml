@@ -4,22 +4,22 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Modo: pyramiding, risk_system, mult_opt, mult_365, multipliers, trailing, sim_mtf, ticks, liquidez, vanillas, contexto, multicontract o touch"
+        description: "Modo: mtf_multianio, pyramiding, risk_system, mult_opt, mult_365, multipliers, trailing, sim_mtf, ticks, liquidez, vanillas, contexto, multicontract o touch"
         required: false
-        default: "pyramiding"
+        default: "mtf_multianio"
       days_history:
-        description: "Días históricos a analizar (ej. 14 o 30)"
+        description: "Días históricos a analizar (ej. 30, 365, 730 o 1095)"
         required: false
-        default: "30"
+        default: "730"
       target_payout:
-        description: "Pago neto objetivo (2.00 o 1.60)"
+        description: "Pago neto objetivo (1.60 o 2.00)"
         required: false
-        default: "2.00"
+        default: "1.60"
 
 jobs:
   run-lab:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 90
     steps:
       - name: Descargar código
         uses: actions/checkout@v4
@@ -39,8 +39,10 @@ jobs:
           DAYS_HISTORY: ${{ github.event.inputs.days_history || '30' }}
           TARGET_PAYOUT: ${{ github.event.inputs.target_payout || '2.00' }}
         run: |
-          MODE="${{ github.event.inputs.mode || 'pyramiding' }}"
-          if [ "$MODE" = "pyramiding" ]; then
+          MODE="${{ github.event.inputs.mode || 'mtf_multianio' }}"
+          if [ "$MODE" = "mtf_multianio" ]; then
+            python -u lab_mtf_multianio.py
+          elif [ "$MODE" = "pyramiding" ]; then
             python -u lab_pyramiding.py
           elif [ "$MODE" = "risk_system" ]; then
             python -u lab_risk_system.py
